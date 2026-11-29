@@ -18,6 +18,8 @@ import { useUserPreferences } from '../hooks/useStores';
 import { useCurrentAdapter } from '../hooks/useAdapter';
 import { eventBus } from '../events/event-bus';
 import { createLogger } from '@extension/shared/lib/logger';
+import { autoStatusHud, type AutoHudState } from './auto-status-hud';
+import { renderFunctionCall } from '../render_prescript/src/renderer/functionBlock';
 
 // Store references for accessing state outside React components
 
@@ -98,10 +100,14 @@ export class AutomationService {
   private static instance: AutomationService | null = null;
   private isInitialized = false;
   private eventListener: ((event: Event) => void) | null = null;
+  private statusEventListener: ((event: Event) => void) | null = null;
   // Coalesced auto-submit: one message can produce N tool results (multi-call).
   // We submit ONCE after the whole batch settles instead of once per result.
   private pendingSubmitTimer: number | null = null;
   private submitDeferStart = 0;
+  private recoveryAttemptedForBatch = false;
+  private lastDetailForSubmit: ToolExecutionCompleteDetail | null = null;
+  private replyWatchTimer: number | null = null;
 
   // Private constructor for singleton pattern
   private constructor() {}
@@ -155,11 +161,17 @@ export class AutomationService {
 
     logger.debug('[AutomationService] Cleaning up automation service');
 
-    // Remove DOM event listener
+    // Remove DOM event listeners
     if (this.eventListener) {
       document.removeEventListener('mcp:tool-execution-complete', this.eventListener);
       this.eventListener = null;
     }
+    if (this.statusEventListener) {
+      document.removeEventListener('mcp:auto-status', this.statusEventListener);
+      this.statusEventListener = null;
+    }
+    this.stopReplyWatcher();
+    autoStatusHud.hide();
 
     this.isInitialized = false;
     logger.debug('[AutomationService] Automation service cleaned up');
@@ -181,6 +193,20 @@ export class AutomationService {
 
     // Add event listener to document
     document.addEventListener('mcp:tool-execution-complete', this.eventListener);
+
+    if (this.statusEventListener) {
+      document.removeEventListener('mcp:auto-status', this.statusEventListener);
+    }
+    this.statusEventListener = (event: Event) => {
+      const detail = (event as CustomEvent<AutoHudState & { watchReply?: boolean }>).detail;
+      if (!detail?.text) return;
+      autoStatusHud.show(detail);
+      if (detail.watchReply) {
+        this.watchHostReplyCompletion();
+      }
+    };
+    document.addEventListener('mcp:auto-status', this.statusEventListener);
+
     logger.debug('[AutomationService] Tool execution event listener registered');
   }
 
@@ -431,57 +457,170 @@ export class AutomationService {
   }
 
   /**
-   * Coalesce auto-submit across a batch of tool results. Each result resets a
-   * quiet-period timer; the submit fires only once nothing is still running,
-   * queued, or streaming — so a message with several function calls produces a
-   * single reply containing every <function_result> block.
+   * Scope DOM checks to the latest assistant response turn so a stale/zombie card
+   * from an earlier turn can never hold future turns hostage.
+   */
+  private getLatestTurnScope(): ParentNode {
+    const geminiTurns = document.querySelectorAll('model-response');
+    if (geminiTurns.length > 0) {
+      return geminiTurns[geminiTurns.length - 1];
+    }
+    const allBlocks = document.querySelectorAll('.function-block');
+    if (allBlocks.length > 0) {
+      const lastBlock = allBlocks[allBlocks.length - 1];
+      const turn = lastBlock.closest('[data-message-author-role="assistant"], article, .conversation-turn');
+      if (turn) return turn;
+    }
+    return document;
+  }
+
+  private isHostStillGenerating(): boolean {
+    const stopSelectors = [
+      'button.stop',
+      'button[aria-label*="Stop generating"]',
+      'button[aria-label*="Stop response"]',
+      'button[aria-label*="停止回覆"]',
+      'button[aria-label*="停止回應"]',
+      'button[aria-label*="停止生成"]',
+      'mat-icon[fonticon="stop"]',
+      'mat-icon[data-mat-icon-name="stop"]',
+    ].join(', ');
+    const candidates = document.querySelectorAll<HTMLElement>(stopSelectors);
+    for (const el of candidates) {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.bottom > window.innerHeight - 260) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private stopReplyWatcher(): void {
+    if (this.replyWatchTimer !== null) {
+      clearInterval(this.replyWatchTimer);
+      this.replyWatchTimer = null;
+    }
+  }
+
+  private watchHostReplyCompletion(): void {
+    this.stopReplyWatcher();
+    const start = Date.now();
+    let sawGenerating = false;
+    let quietTicks = 0;
+
+    this.replyWatchTimer = window.setInterval(() => {
+      // Another tool batch took over the HUD — hand off cleanly
+      if (this.pendingSubmitTimer !== null || ((window as any).__mcpExecPending || 0) > 0) {
+        this.stopReplyWatcher();
+        return;
+      }
+      const scope = this.getLatestTurnScope();
+      if (scope.querySelector('.function-block.exec-running')) {
+        this.stopReplyWatcher();
+        return;
+      }
+
+      const generating = this.isHostStillGenerating();
+      if (generating) {
+        sawGenerating = true;
+        quietTicks = 0;
+        return;
+      }
+
+      const elapsed = Date.now() - start;
+      if (sawGenerating || elapsed > 5000) {
+        quietTicks++;
+        if (quietTicks >= 3) {
+          this.stopReplyWatcher();
+          autoStatusHud.show({
+            tone: 'success',
+            text: '全自動流程已完成',
+            showElapsed: false,
+            autoHideMs: 4000,
+          });
+        }
+      }
+
+      if (elapsed > 120000) {
+        this.stopReplyWatcher();
+        autoStatusHud.hide();
+      }
+    }, 600);
+  }
+
+  /**
+   * Immediately flush and submit any queued tool results without waiting for remaining timers.
+   */
+  public async forceSubmitNow(): Promise<boolean> {
+    if (this.pendingSubmitTimer !== null) {
+      clearTimeout(this.pendingSubmitTimer);
+      this.pendingSubmitTimer = null;
+    }
+    autoStatusHud.show({
+      tone: 'working',
+      text: '正在立即送出結果給 Gemini…',
+    });
+    return await this.handleAutoSubmit(this.lastDetailForSubmit || {});
+  }
+
+  /**
+   * Coalesce auto-submit across a batch of tool results in the LATEST assistant turn.
+   * Each result resets a quiet-period timer; the submit fires once nothing in the
+   * latest turn is still running, queued, or streaming.
    */
   private scheduleCoalescedSubmit(detail: ToolExecutionCompleteDetail, autoSubmitDelay: number): void {
+    this.stopReplyWatcher();
+    this.lastDetailForSubmit = detail;
+
     if (this.pendingSubmitTimer !== null) {
       clearTimeout(this.pendingSubmitTimer);
       this.pendingSubmitTimer = null;
     } else {
       // First result of a new batch — start the hard-cap clock.
       this.submitDeferStart = Date.now();
+      this.recoveryAttemptedForBatch = false;
     }
 
     const baseDelay = Math.max(400, (autoSubmitDelay || 0) * 1000);
 
-    const isHostStillGenerating = (): boolean => {
-      const stopSelectors = [
-        'button.stop',
-        'button[aria-label*="Stop generating"]',
-        'button[aria-label*="Stop response"]',
-        'button[aria-label*="停止回覆"]',
-        'button[aria-label*="停止回應"]',
-        'button[aria-label*="停止生成"]',
-        'mat-icon[fonticon="stop"]',
-        'mat-icon[data-mat-icon-name="stop"]',
-      ].join(', ');
-      const candidates = document.querySelectorAll<HTMLElement>(stopSelectors);
-      for (const el of candidates) {
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0 && rect.bottom > window.innerHeight - 260) {
-          return true;
-        }
-      }
-      return false;
-    };
+    autoStatusHud.show({
+      tone: 'waiting',
+      text: `工具結果已就緒，${(baseDelay / 1000).toFixed(1)}s 後自動送出`,
+      actionLabel: '立即送出',
+      onAction: () => void this.forceSubmitNow(),
+    });
 
     const check = () => {
-      const running = !!document.querySelector('.function-block.exec-running');
+      const scope = this.getLatestTurnScope();
+      const running = !!scope.querySelector('.function-block.exec-running');
       const pending = ((window as any).__mcpExecPending || 0) > 0;
-      const streaming = !!document.querySelector('.function-block.function-loading') || isHostStillGenerating();
+      const hostGenerating = this.isHostStillGenerating();
+      const loadingBlocks = Array.from(scope.querySelectorAll<HTMLElement>('.function-block.function-loading'));
+      const deferredMs = Date.now() - this.submitDeferStart;
 
-      // Expected-vs-done: a card is "done" once its result body is rendered.
-      // Only count a panel toward "expected" if its block actually ENTERED execution
-      // (exec-running/success/error or still function-loading). A deduped, never-run
-      // card renders a panel that stays empty forever and carries none of those
-      // classes — excluding it stops that stale panel poisoning the gate and holding
-      // the submit hostage until the 60s cap. A just-finished card (exec-success set
-      // before its body inserts) is still counted-not-done, so no-skip is preserved;
-      // historical cards carry both class + body and cancel out.
-      const panels = document.querySelectorAll('.function-results-panel[data-call-id]');
+      // If Gemini stopped streaming but a card in the latest turn is still stuck in
+      // .function-loading after 2.5s, re-run renderFunctionCall once on its source <pre>
+      // to recover any missed final chunk before waiting further.
+      if (loadingBlocks.length > 0 && !hostGenerating && deferredMs > 2500 && !this.recoveryAttemptedForBatch) {
+        this.recoveryAttemptedForBatch = true;
+        const retriedSources = new Set<HTMLElement>();
+        for (const card of loadingBlocks) {
+          const src = (card as any)._mcpSource as HTMLPreElement | undefined;
+          if (src && src.isConnected && !retriedSources.has(src)) {
+            retriedSources.add(src);
+            try {
+              renderFunctionCall(src, { current: false });
+            } catch (e) {
+              logger.debug('[AutomationService] Stalled card recovery render failed:', e);
+            }
+          }
+        }
+      }
+
+      const stillLoading = scope.querySelectorAll('.function-block.function-loading').length > 0;
+      const streaming = stillLoading || hostGenerating;
+
+      const panels = scope.querySelectorAll('.function-results-panel[data-call-id]');
       let expected = 0;
       let done = 0;
       panels.forEach(p => {
@@ -494,19 +633,48 @@ export class AutomationService {
           block.classList.contains('function-loading')
         );
         if (hasBody) done++;
-        if (active || hasBody) expected++; // || hasBody keeps done <= expected invariant
+        if (active || hasBody) expected++;
       });
       const resultsPending = done < expected;
 
-      // ponytail: hard cap so a stuck spinner / un-run manual card can't hold the reply hostage
-      const deferredTooLong = Date.now() - this.submitDeferStart > 60000;
+      // Fast recovery cap: if no tool is running and Gemini is not generating, cap wait at 12s;
+      // hard cap at 35s overall so nothing ever hangs silently for 60s.
+      const softCapReached = deferredMs > 12000 && !running && !pending && !hostGenerating;
+      const hardCapReached = deferredMs > 35000;
+      const deferredTooLong = softCapReached || hardCapReached;
 
       if ((running || pending || streaming || resultsPending) && !deferredTooLong) {
+        const totalEst = Math.max(expected, done + ((window as any).__mcpExecPending || 0));
+        if (running || pending) {
+          autoStatusHud.show({
+            tone: 'working',
+            text: `自動執行工具中 (${done}/${totalEst})…`,
+          });
+        } else if (hostGenerating) {
+          autoStatusHud.show({
+            tone: 'waiting',
+            text: `等待 Gemini 輸出完畢 (${done}/${totalEst})…`,
+            actionLabel: '立即送出',
+            onAction: () => void this.forceSubmitNow(),
+          });
+        } else {
+          autoStatusHud.show({
+            tone: 'warning',
+            text: `等待未完成卡片 (${done}/${totalEst})，將自動續跑`,
+            actionLabel: '立即送出',
+            onAction: () => void this.forceSubmitNow(),
+          });
+        }
+
         this.pendingSubmitTimer = window.setTimeout(check, 500);
         return;
       }
 
       this.pendingSubmitTimer = null;
+      autoStatusHud.show({
+        tone: 'working',
+        text: `已收齊 ${done} 筆結果，正在自動送出…`,
+      });
       void this.handleAutoSubmit(detail);
     };
 
@@ -544,9 +712,21 @@ export class AutomationService {
         
         if (success) {
           logger.debug('[AutomationService] Form submitted successfully via auto submit');
+          autoStatusHud.show({
+            tone: 'working',
+            text: '已自動送出，等待 Gemini 回覆…',
+          });
+          this.watchHostReplyCompletion();
           return true;
         } else {
           logger.warn('[AutomationService] Form submission failed');
+          autoStatusHud.show({
+            tone: 'error',
+            text: '自動送出失敗，請手動按送出或重試',
+            actionLabel: '重試送出',
+            onAction: () => void this.forceSubmitNow(),
+            autoHideMs: 12000,
+          });
           return false;
         }
       } catch (submitError) {

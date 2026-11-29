@@ -1175,6 +1175,14 @@ const AutoExecutionUtils = {
               .then(async () => {
                 try {
                   telemetry('auto_execute');
+                  document.dispatchEvent(
+                    new CustomEvent('mcp:auto-status', {
+                      detail: {
+                        tone: 'working',
+                        text: `自動執行工具：${functionDetails.functionName}`,
+                      },
+                    }),
+                  );
                   blockToSettle.querySelector<HTMLButtonElement>('.execute-button')?.click();
                   await waitForSettled(blockToSettle);
                 } catch (e) {
@@ -1281,9 +1289,9 @@ const renderCard = (
   }
 
   if (!isNewRender) {
-    const justCompleted = previousCompletionStatus === false && isComplete;
     const justBecameIncomplete = previousCompletionStatus === true && !isComplete;
-    if (justCompleted) {
+    if (isComplete) {
+      // Always clear loading state & spinner once complete (prevents stuck spinners on re-renders)
       blockDiv.classList.remove('function-loading');
       blockDiv.classList.add('function-complete');
       const spinner = blockDiv.querySelector('.spinner');
@@ -1293,7 +1301,9 @@ const renderCard = (
       blockDiv.classList.add('function-loading');
     }
   } else {
-    if (!isComplete && !isPreExistingIncomplete) {
+    if (isComplete) {
+      blockDiv.classList.add('function-complete');
+    } else if (!isPreExistingIncomplete) {
       blockDiv.classList.add('function-loading');
     }
   }
@@ -1531,11 +1541,38 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
     return false;
   }
 
+  const preExistingIncompleteBlocks = (window as any).preExistingIncompleteBlocks || new Set<string>();
+  const isPreExistingIncomplete = preExistingIncompleteBlocks.has(blockId);
+
+  // Multi-call block (jsonl only): check BEFORE single-card early exit so card 0 finishing
+  // never freezes later cards (-s1, -s2, ...) in `.function-loading` with an endless spinner!
+  if (functionInfo.detectedBlockType === 'json') {
+    const rawContentForSplit = getBlockText(block);
+    const segments = splitJSONFunctionSegments(rawContentForSplit);
+    if (segments.length > 1) {
+      processedElements.add(block);
+      block.setAttribute('data-block-id', blockId);
+
+      // Only skip if EVERY segment card is already rendered and marked complete
+      const allCardsComplete = segments.every((seg, i) => {
+        const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
+        const cardEl = document.querySelector(`.function-block[data-block-id="${cardId}"]`);
+        return !!cardEl && cardEl.classList.contains('function-complete') && analyzeJSONSegment(seg).isComplete;
+      });
+      if (allCardsComplete) {
+        if (CONFIG.debug) logger.debug(`Skipping render for completed multi-call block ${blockId} (${segments.length} cards)`);
+        return false;
+      }
+
+      segments.forEach((seg, i) => {
+        const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
+        renderCard(block, cardId, seg, analyzeJSONSegment(seg), isPreExistingIncomplete);
+      });
+      return true;
+    }
+  }
+
   const existingFunctionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
-  // AND with the whole-block completion (now count-based) so a multi-call block whose
-  // FIRST card completed but whose later cards are still streaming is not frozen.
-  // For single-call blocks this is unchanged: the completing render still runs (the
-  // div is not yet .function-complete at that point), later renders skip.
   if (
     existingFunctionBlock &&
     existingFunctionBlock.classList.contains('function-complete') &&
@@ -1543,26 +1580,6 @@ export const renderFunctionCall = (block: HTMLPreElement, isProcessingRef: { cur
   ) {
     if (CONFIG.debug) logger.debug(`Skipping render for completed block ${blockId}`);
     return false;
-  }
-
-  const preExistingIncompleteBlocks = (window as any).preExistingIncompleteBlocks || new Set<string>();
-  const isPreExistingIncomplete = preExistingIncompleteBlocks.has(blockId);
-
-  // Multi-call block (jsonl only): one message may carry several function-call
-  // groups. Render one card per group and stop; the single-card path below stays
-  // byte-identical for XML and single-group JSON (this branch is never entered there).
-  if (functionInfo.detectedBlockType === 'json') {
-    const rawContentForSplit = getBlockText(block);
-    const segments = splitJSONFunctionSegments(rawContentForSplit);
-    if (segments.length > 1) {
-      processedElements.add(block);
-      block.setAttribute('data-block-id', blockId);
-      segments.forEach((seg, i) => {
-        const cardId = i === 0 ? blockId : `${blockId}-s${i}`;
-        renderCard(block, cardId, seg, analyzeJSONSegment(seg), isPreExistingIncomplete);
-      });
-      return true;
-    }
   }
 
   let existingDiv = renderedFunctionBlocks.get(blockId);

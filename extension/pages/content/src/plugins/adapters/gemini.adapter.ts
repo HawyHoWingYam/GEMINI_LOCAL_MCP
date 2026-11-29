@@ -1319,8 +1319,28 @@ export class GeminiAdapter extends BaseAdapterPlugin {
         this.injectedConversations.add(key);
       }
 
+      document.dispatchEvent(
+        new CustomEvent('mcp:auto-status', {
+          detail: {
+            tone: 'working',
+            text: '自動注入 MCP 指令並送出…',
+          },
+        }),
+      );
+
       inputChips.tryCapture(this, instructions, { source: 'instructions' });
-      await this.submitForm();
+      const submitted = await this.submitForm();
+      if (submitted) {
+        document.dispatchEvent(
+          new CustomEvent('mcp:auto-status', {
+            detail: {
+              tone: 'working',
+              text: '已注入指令送出，等待 Gemini 回覆…',
+              watchReply: true,
+            },
+          }),
+        );
+      }
     } catch (error) {
       this.context?.logger.error('[GeminiAdapter] Auto-inject instructions failed:', error);
     } finally {

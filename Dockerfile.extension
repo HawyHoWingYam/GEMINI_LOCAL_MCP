@@ -9,7 +9,8 @@ WORKDIR /src
 
 COPY extension/ /src/
 
-RUN sed -i 's/\r$//' bash-scripts/*.sh .example.env \
+RUN --mount=type=cache,id=pnpm-store,target=/root/.local/share/pnpm/store \
+    sed -i 's/\r$//' bash-scripts/*.sh .example.env \
     && chmod +x bash-scripts/*.sh \
     && pnpm install --frozen-lockfile
 

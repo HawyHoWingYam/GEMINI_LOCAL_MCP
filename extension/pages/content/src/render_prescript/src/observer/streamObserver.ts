@@ -261,17 +261,21 @@ export const monitorNode = (node: HTMLElement, blockId: string): void => {
         // This stream has likely ended abruptly
         abruptlyEndedStreams.add(blockId);
 
-        // Signal this as stalled right away instead of waiting for timeout
-        const functionBlock = document.querySelector(`.function-block[data-block-id="${blockId}"]`);
-        if (functionBlock && functionBlock.classList.contains('function-loading')) {
-          // Use our custom event to trigger stalled stream handling
-          const event = new CustomEvent('stream-abruptly-ended', {
-            detail: { blockId, element: functionBlock },
+        // Signal any loading card (base card or multi-call segment card -sN) as stalled
+        const loadingCards = document.querySelectorAll(
+          `.function-block[data-block-id="${blockId}"].function-loading, .function-block[data-block-id^="${blockId}-s"].function-loading`,
+        );
+        if (loadingCards.length > 0) {
+          loadingCards.forEach(card => {
+            const cardId = card.getAttribute('data-block-id') || blockId;
+            const event = new CustomEvent('stream-abruptly-ended', {
+              detail: { blockId: cardId, element: card },
+            });
+            document.dispatchEvent(event);
           });
-          document.dispatchEvent(event);
 
           if (CONFIG.debug) {
-            logger.debug(`Detected abruptly ended stream for block ${blockId}`);
+            logger.debug(`Detected abruptly ended stream for block ${blockId} (${loadingCards.length} cards)`);
           }
 
           // We can clear this interval now
