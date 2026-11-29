@@ -8,3 +8,10 @@ Thumbs.db
 *.lnk
 .vscode/
 .idea/
+
+# Extension dependencies & build outputs (built inside Docker)
+extension/node_modules/
+extension/dist/
+extension/.turbo/
+extension/.env
+extension-dist/

@@ -1,0 +1,7 @@
+.git
+extension-dist
+testing_ai_workspace
+extension/node_modules
+extension/dist
+extension/.turbo
+extension/.env

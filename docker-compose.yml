@@ -25,3 +25,14 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+
+  extension-builder:
+    profiles:
+      - build-extension
+    build:
+      context: .
+      dockerfile: Dockerfile.extension
+    image: local/gemini-mcp-extension-builder:latest
+    volumes:
+      - "./extension-dist:/out:rw"
+    restart: "no"
