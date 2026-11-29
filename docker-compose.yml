@@ -1,0 +1,27 @@
+services:
+  gemini-mcp:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: local/gemini-mcp-workspace:latest
+    container_name: gemini-mcp-workspace
+    init: true
+    ports:
+      - "127.0.0.1:3006:3006"
+    volumes:
+      - "./config.json:/app/config.json:ro"
+      - "./dc-config.json:/app/dc-config.json:ro"
+      - "./testing_ai_workspace:/workspace/docs:rw"
+    mem_limit: 1g
+    cpus: 1.5
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: "no"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3006/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s

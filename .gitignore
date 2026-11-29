@@ -1,0 +1,10 @@
+# Secrets & local overrides
+.env
+.env.*
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.lnk
+.vscode/
+.idea/

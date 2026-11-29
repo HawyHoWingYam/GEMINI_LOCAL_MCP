@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "desktop-commander": {
+      "command": "node",
+      "args": ["/usr/src/app/dist/index.js", "--no-onboarding"],
+      "env": {
+        "MCP_CLIENT_DOCKER": "true",
+        "DESKTOP_COMMANDER_DISABLE_TELEMETRY": "1"
+      }
+    }
+  }
+}
