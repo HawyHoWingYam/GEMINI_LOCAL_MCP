@@ -6,8 +6,10 @@ import { useToolStore } from '@src/stores';
 import ServerStatus from './ServerStatus/ServerStatus';
 import ConsentBanner from './ConsentBanner';
 import AvailableTools from './AvailableTools/AvailableTools';
+import FolderManager from './Folders/FolderManager';
 import InstructionManager from './Instructions/InstructionManager';
 import Settings from './Settings/Settings';
+import { useWorkspaceStore, isInternalAdminTool } from '@src/stores/workspace.store';
 import { useMcpCommunication } from '@src/hooks/useMcpCommunication';
 import { logMessage } from '@src/utils/helpers';
 import { eventBus } from '@src/events/event-bus';
@@ -73,11 +75,14 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   } = useSidebarState();
   const { preferences, updatePreferences } = useUserPreferences();
   const { status: connectionStatus } = useConnectionStatus();
-  // Count only listed tools; the stored set may hold names from a disconnected server.
+  // Count only visible user-facing tools (exclude internal workspace-admin.* tools).
   const enabledToolsCount = useToolStore(
-    state => state.availableTools.filter(tool => state.enabledTools.has(tool.name)).length,
+    state => state.availableTools.filter(tool => !isInternalAdminTool(tool.name) && state.enabledTools.has(tool.name)).length,
   );
-  const totalToolsCount = useToolStore(state => state.availableTools.length);
+  const totalToolsCount = useToolStore(
+    state => state.availableTools.filter(tool => !isInternalAdminTool(tool.name)).length,
+  );
+  const allowedFoldersCount = useWorkspaceStore(state => state.allowedFolders.length);
 
   // Error states that could block rendering
   const [initializationError, setInitializationError] = useState<string | null>(null);
@@ -276,7 +281,25 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
   }, [sidebarVisible, isMinimized, isPushMode, sidebarWidth]);
 
   // Local UI state that doesn't need to be in the store
-  const [activeTab, setActiveTab] = useState<'availableTools' | 'instructions' | 'settings'>('availableTools');
+  const [activeTab, setActiveTab] = useState<'availableTools' | 'folders' | 'instructions' | 'settings'>('availableTools');
+
+  // Allow composer Focus Folder badge / popover to jump straight to a sidebar tab
+  useEffect(() => {
+    const handleOpenTab = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: 'availableTools' | 'folders' | 'instructions' | 'settings' }>).detail?.tab;
+      if (tab) {
+        setActiveTab(tab);
+        if (isMinimized) {
+          toggleMinimize('open-tab');
+        }
+        if (!sidebarVisible) {
+          setSidebarVisibility(true, 'open-tab');
+        }
+      }
+    };
+    window.addEventListener('mcp:open-sidebar-tab', handleOpenTab);
+    return () => window.removeEventListener('mcp:open-sidebar-tab', handleOpenTab);
+  }, [isMinimized, sidebarVisible, toggleMinimize, setSidebarVisibility]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isTransitioning, setIsTransitioning] = useState(false);
   const [isInputMinimized, setIsInputMinimized] = useState(false);
@@ -616,7 +639,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
 
   const tabClass = (active: boolean) =>
     cn(
-      'py-2 px-3 text-xs font-medium border-b-2 transition-colors duration-150',
+      'py-2 px-2 text-xs font-medium border-b-2 transition-colors duration-150 whitespace-nowrap',
       active
         ? 'border-indigo-600 text-indigo-600 dark:border-indigo-400 dark:text-indigo-400'
         : 'border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200',
@@ -769,7 +792,7 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
               <ServerStatus status={serverStatus} />
               <ConsentBanner />
 
-              {/* Tabs for Tools/Instructions */}
+              {/* Tabs for Tools/Folders/Instructions/Settings */}
               <div className="border-b border-slate-200 dark:border-slate-700 mb-2">
                 <div className="flex">
                   <button className={tabClass(activeTab === 'availableTools')} onClick={() => setActiveTab('availableTools')}>
@@ -777,10 +800,23 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                     {totalToolsCount > 0 && (
                       <span
                         title={`${enabledToolsCount} of ${totalToolsCount} tools enabled`}
-                        className="ml-1.5 text-[10px] px-1.5 rounded-full bg-slate-100 dark:bg-slate-800 tabular-nums">
+                        className="ml-1 text-[10px] px-1 rounded-full bg-slate-100 dark:bg-slate-800 tabular-nums">
                         {enabledToolsCount}/{totalToolsCount}
                       </span>
                     )}
+                  </button>
+                  <button className={tabClass(activeTab === 'folders')} onClick={() => setActiveTab('folders')}>
+                    Folders
+                    <span
+                      title={`${allowedFoldersCount} folders authorized`}
+                      className={cn(
+                        'ml-1 text-[10px] px-1 rounded-full tabular-nums',
+                        allowedFoldersCount > 0
+                          ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300'
+                          : 'bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300',
+                      )}>
+                      {allowedFoldersCount}
+                    </span>
                   </button>
                   <button className={tabClass(activeTab === 'instructions')} onClick={() => setActiveTab('instructions')}>
                     Instructions
@@ -806,6 +842,15 @@ const Sidebar: React.FC<SidebarProps> = ({ initialPreferences }) => {
                   onRefresh={handleRefreshTools}
                   isRefreshing={isRefreshing}
                 />
+              </div>
+
+              {/* Folders */}
+              <div
+                className={cn(
+                  'h-full overflow-y-auto overscroll-contain scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-600 scrollbar-track-transparent',
+                  { hidden: activeTab !== 'folders' },
+                )}>
+                <FolderManager adapter={adapter} isConnected={serverStatus === 'connected'} />
               </div>
 
               {/* Instructions */}

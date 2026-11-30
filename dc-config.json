@@ -1,4 +1,4 @@
 {
   "telemetryEnabled": false,
-  "allowedDirectories": ["/workspace"]
+  "allowedDirectories": ["/workspace/docs"]
 }

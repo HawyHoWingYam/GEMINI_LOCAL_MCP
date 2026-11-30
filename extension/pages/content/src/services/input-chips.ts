@@ -86,6 +86,7 @@ function labelFor(source: ChipSource | undefined, text: string): string {
       // Heuristic chain (sidebar + render_prescript callers can't pass a source).
       const lower = text.toLowerCase();
       if (lower.includes('[start fresh session from here]') || lower.includes('<system>')) return 'MCP Instructions';
+      if (lower.includes('<workspace_context>')) return 'Folder context';
       const fr = text.match(/<function_result call_id="(\d+)"/);
       if (fr) return `Tool result #${fr[1]}`;
       const tabs = text.match(/^Attached (\d+) browser tabs?/);

@@ -5,6 +5,7 @@ import { generateInstructionsJson } from './instructionGeneratorJson';
 import { generateInstructionsCompact } from './instructionGeneratorCompact';
 import { useUserPreferences, useToolEnablement } from '../../../hooks';
 import { useToolStore } from '../../../stores/tool.store';
+import { useWorkspaceStore, isToolHiddenFromAI, buildWorkspacePromptBlock } from '../../../stores/workspace.store';
 import { cn } from '@src/lib/utils';
 import { logMessage } from '@src/utils/helpers';
 import { createLogger } from '@extension/shared/lib/logger';
@@ -103,6 +104,11 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Use Zustand hooks for user preferences and tool enablement
   const { preferences, updatePreferences } = useUserPreferences();
   const { enabledTools: enabledToolsSet, isToolEnabled } = useToolEnablement();
+  const allowedFolders = useWorkspaceStore(s => s.allowedFolders);
+  const focusFolder = useWorkspaceStore(s => s.focusFolder);
+  const focusContextText = useWorkspaceStore(s => s.focusContextText);
+  const includeFocusContext = useWorkspaceStore(s => s.includeFocusContext);
+  const lockConfigToolFromAI = useWorkspaceStore(s => s.lockConfigToolFromAI);
 
   const [instructions, setInstructions] = useState('');
   const [isEditing, setIsEditing] = useState(false);
@@ -126,22 +132,33 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
   // Memoize enabled tools signature to track changes in tool enablement
   const enabledToolsSignature = useMemo(() => {
     const enabledToolNames = tools
-      .filter(tool => isToolEnabled(tool.name))
+      .filter(tool => !isToolHiddenFromAI(tool.name, lockConfigToolFromAI) && isToolEnabled(tool.name))
       .map(tool => tool.name)
       .sort()
       .join('|');
     return enabledToolNames;
-  }, [tools, isToolEnabled, enabledToolsSet]);
+  }, [tools, isToolEnabled, enabledToolsSet, lockConfigToolFromAI]);
 
-  // Filter tools to only include enabled ones for instruction generation
+  // Filter tools to only include enabled user-facing tools (exclude hidden internal admin / locked config tools)
   const enabledTools = useMemo(() => {
-    return tools.filter(tool => isToolEnabled(tool.name));
-  }, [tools, isToolEnabled, enabledToolsSet]);
+    return tools.filter(tool => !isToolHiddenFromAI(tool.name, lockConfigToolFromAI) && isToolEnabled(tool.name));
+  }, [tools, isToolEnabled, enabledToolsSet, lockConfigToolFromAI]);
+
+  const workspaceContextBlock = useMemo(
+    () =>
+      buildWorkspacePromptBlock({
+        allowedFolders,
+        focusFolder,
+        focusContextText,
+        includeFocusContext,
+      }),
+    [allowedFolders, focusFolder, focusContextText, includeFocusContext],
+  );
 
   // Memoize custom instructions key to prevent unnecessary updates
   const customInstructionsKey = useMemo(() => {
-    return `${customInstructionsEnabled}:${customInstructions}`;
-  }, [customInstructions, customInstructionsEnabled]);
+    return `${customInstructionsEnabled}:${customInstructions}:${workspaceContextBlock.length}:${focusFolder || ''}:${allowedFolders.join(',')}`;
+  }, [customInstructions, customInstructionsEnabled, workspaceContextBlock, focusFolder, allowedFolders]);
 
   // Update local state when preferences change
   useEffect(() => {
@@ -149,18 +166,19 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     setCustomInstructionsEnabled(preferences.customInstructionsEnabled || false);
   }, [preferences]);
 
-  // Generate instructions with custom instructions - memoized to prevent excessive calls
+  // Generate instructions with custom instructions + active workspace folder context
   const generateCurrentInstructions = useCallback(() => {
-    // return generateInstructions(enabledTools, customInstructions, customInstructionsEnabled);
+    const base =
+      preferences.promptMode === 'full'
+        ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
+        : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled);
 
-    // if (adapter.name === 'OpenRouterAdapter') {
-    //   return generateInstructions(enabledTools, customInstructions, customInstructionsEnabled);
-    // }
+    if (!workspaceContextBlock || base.startsWith('# No tools available')) {
+      return base;
+    }
 
-    return preferences.promptMode === 'full'
-      ? generateInstructionsJson(enabledTools, customInstructions, customInstructionsEnabled)
-      : generateInstructionsCompact(enabledTools, customInstructions, customInstructionsEnabled);
-  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode]);
+    return `${base}\n\n${workspaceContextBlock}`;
+  }, [enabledTools, customInstructions, customInstructionsEnabled, preferences.promptMode, workspaceContextBlock]);
 
   // Memoize the actual current instructions to prevent unnecessary re-calculations
   const currentInstructions = useMemo(() => {
@@ -299,8 +317,8 @@ const InstructionManager: React.FC<InstructionManagerProps> = ({ adapter, tools 
     setIsAttaching(true);
     setAttachSuccess(false);
     try {
-      const isPerplexity = adapter.name === 'Perplexity';
-      const isGemini = adapter.name === 'Gemini';
+      const isPerplexity = adapter.name === 'Perplexity' || adapter.name === 'PerplexityAdapter';
+      const isGemini = adapter.name === 'Gemini' || adapter.name === 'GeminiAdapter';
       const fileType = isPerplexity || isGemini ? 'text/plain' : 'text/markdown';
       const fileExtension = isPerplexity || isGemini ? '.txt' : '.md';
       const fileName = `instructions${fileExtension}`;

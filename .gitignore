@@ -1,6 +1,7 @@
 # Secrets & local overrides
 .env
 .env.*
+docker-compose.override.yml
 
 # OS & editor artifacts
 .DS_Store

@@ -7,6 +7,7 @@ import { Icon } from '../ui';
 import { cn } from '@src/lib/utils';
 import { createLogger } from '@extension/shared/lib/logger';
 import { META_TOOLS } from '@src/core/metaTools';
+import { isInternalAdminTool } from '@src/stores/workspace.store';
 
 
 const logger = createLogger('AvailableTools');
@@ -175,8 +176,9 @@ const AvailableTools: React.FC<AvailableToolsProps> = ({ tools, onExecute, onRef
     const term = searchTerm.toLowerCase();
     const filtered = (effectiveTools || []).filter(
       tool =>
-        tool.name.toLowerCase().includes(term) ||
-        (tool.description && tool.description.toLowerCase().includes(term)),
+        !isInternalAdminTool(tool.name) &&
+        (tool.name.toLowerCase().includes(term) ||
+          (tool.description && tool.description.toLowerCase().includes(term))),
     );
 
     const grouped: Record<string, ExtendedTool[]> = {};

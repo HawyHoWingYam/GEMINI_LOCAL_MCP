@@ -1,0 +1,7 @@
+# Copy to docker-compose.override.yml (gitignored) to mount extra local
+# parent directories under /workspace/* for sidebar Folders access control.
+# Example: mounts the parent directory of this repository as /workspace/github.
+services:
+  gemini-mcp:
+    volumes:
+      - "../:/workspace/github:rw"

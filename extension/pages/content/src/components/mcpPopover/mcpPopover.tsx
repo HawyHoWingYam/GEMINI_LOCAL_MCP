@@ -6,6 +6,7 @@ import PopoverPortal from './PopoverPortal';
 import TabPickerPanel from './TabPickerPanel';
 import { instructionsState } from '../sidebar/Instructions/InstructionManager';
 import { AutomationService } from '../../services/automation.service';
+import { useWorkspaceStore } from '../../stores/workspace.store';
 import { createLogger } from '@extension/shared/lib/logger';
 import { telemetry } from '../../utils/telemetry';
 
@@ -683,6 +684,18 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
   
   // Use MCP state hook to get persistent MCP toggle state
   const { mcpEnabled: mcpEnabledFromStore, setMCPEnabled } = useMCPState();
+  const focusFolder = useWorkspaceStore(s => s.focusFolder);
+  const allowedFolders = useWorkspaceStore(s => s.allowedFolders);
+
+  const handleOpenFoldersTab = useCallback(() => {
+    setIsPopoverOpen(false);
+    setIsHoverOverlayVisible(false);
+    const manager = (window as any).activeSidebarManager;
+    if (manager && typeof manager.show === 'function') {
+      void manager.show().catch(() => {});
+    }
+    window.dispatchEvent(new CustomEvent('mcp:open-sidebar-tab', { detail: { tab: 'folders' } }));
+  }, []);
 
   // Debug: Log adapter state changes
   useEffect(() => {
@@ -1249,6 +1262,12 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
     ? `${adapterButtonConfig.className}${state.mcpEnabled && adapterButtonConfig.activeClassName ? ` ${adapterButtonConfig.activeClassName}` : ''}`
     : `mcp-main-button${state.mcpEnabled ? '' : ' inactive'}`;
 
+  const focusLabel = focusFolder
+    ? (focusFolder.split('/').filter(Boolean).pop() || focusFolder)
+    : allowedFolders.length === 0
+      ? 'Locked'
+      : `${allowedFolders.length} dirs`;
+
   const buttonContent = adapterButtonConfig?.contentClassName ? (
     <span className={adapterButtonConfig.contentClassName}>
         <img 
@@ -1258,6 +1277,28 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
         style={{ width: '20px', height: '20px', borderRadius: '50%' }}
         />
       <span className={adapterButtonConfig.textClassName || ''}>MCP</span>
+      {state.mcpEnabled && (
+        <span
+          style={{
+            fontSize: '11px',
+            fontWeight: 500,
+            padding: '1px 6px',
+            borderRadius: '999px',
+            maxWidth: '130px',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            backgroundColor: allowedFolders.length > 0 ? 'rgba(16, 185, 129, 0.18)' : 'rgba(244, 63, 94, 0.18)',
+            color: allowedFolders.length > 0 ? '#10b981' : '#f43f5e',
+          }}
+          title={
+            focusFolder
+              ? `Focus Folder: ${focusFolder} (${allowedFolders.length} authorized)`
+              : `${allowedFolders.length} folders authorized`
+          }>
+          {focusLabel}
+        </span>
+      )}
     </span>
   ) : (
     <>
@@ -1300,6 +1341,17 @@ export const MCPPopover: React.FC<MCPPopoverProps> = ({ toggleStateManager, adap
             top: `${hoverOverlayPosition.y}px`,
           }}
         >
+          <button
+            className="mcp-hover-button"
+            onClick={handleOpenFoldersTab}
+            title={focusFolder ? `Focus: ${focusFolder}` : 'Manage allowed workspace folders'}
+            type="button"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" style={{ flexShrink: 0 }}>
+              <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+            </svg>
+            Folders ({allowedFolders.length})
+          </button>
           <button
             className="mcp-hover-button"
             onClick={handleInsert}

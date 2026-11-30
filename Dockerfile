@@ -10,6 +10,8 @@ RUN printf '#!/bin/sh\necho "Chromium PDF rendering is disabled in Prototype v0"
 
 WORKDIR /app
 
+COPY workspace-admin-mcp.mjs /app/workspace-admin-mcp.mjs
+
 ENTRYPOINT ["/app/entrypoint.sh"]
 CMD ["--config", "/app/config.json", "--outputTransport", "streamableHttp", "--host", "0.0.0.0", "--port", "3006", "--healthEndpoint", "/health", "--cors"]
 

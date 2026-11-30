@@ -14,11 +14,13 @@
 
 | 路徑 | 用途與掛載對應 |
 | :--- | :--- |
-| `Dockerfile` | 釘選基底映像 `mcp/desktop-commander@sha256:5df78706...` 與代理套件 `@srbhptl39/mcp-superassistant-proxy@0.1.9`，預設以 `Streamable HTTP` 監聽 `3006` 埠（內附註解版 SSE fallback `CMD`）。 |
+| `Dockerfile` | 釘選基底映像 `mcp/desktop-commander@sha256:5df78706...` 與代理套件 `@srbhptl39/mcp-superassistant-proxy@0.1.9`，並打包零依賴目錄索引 MCP（`workspace-admin-mcp.mjs`），預設以 `Streamable HTTP` 監聽 `3006` 埠。 |
 | `Dockerfile.extension` | 純 Docker 擴充套件建置映像（`node:22-bookworm-slim` + `pnpm@9.15.1`），在容器內執行 `pnpm build` / `type-check` / `build:firefox`，產出靜態套件至 `extension-dist/`。 |
-| `config.json` | 唯讀掛載至 `/app/config.json:ro`，設定代理透過 stdio 啟動 `DesktopCommander`（`--no-onboarding`、`MCP_CLIENT_DOCKER=true`、`DESKTOP_COMMANDER_DISABLE_TELEMETRY=1`）。 |
-| `dc-config.json` | 唯讀範本掛載至 `/app/dc-config.json:ro`，容器每次啟動時由 entrypoint 自動重置複製至 `/root/.claude-server-commander/config.json`（鎖定 `telemetryEnabled: false` 與 `allowedDirectories: ["/workspace"]`，同時相容工具寫入本地統計）。 |
+| `workspace-admin-mcp.mjs` | 容器內唯讀目錄索引 MCP（僅限 `/workspace`，自動跳過 `.git`/`node_modules`/`.env`/金鑰檔），供右側插件 `Folders` 分頁瀏覽樹狀目錄與產生基準目錄概覽，對 Gemini 隱藏。 |
+| `config.json` | 唯讀掛載至 `/app/config.json:ro`，設定代理透過 stdio 同時啟動 `DesktopCommander` 與內部 `workspace-admin` 索引服務。 |
+| `dc-config.json` | 唯讀範本掛載至 `/app/dc-config.json:ro`，容器每次啟動時由 entrypoint 自動重置複製至 `/root/.claude-server-commander/config.json`（預設關閉遙測且僅授權 `/workspace/docs`，其餘掛載目錄須由側欄 `Folders` 勾選放行）。 |
 | `docker-compose.yml` | 定義 `gemini-mcp` 服務（容器名 `gemini-mcp-workspace`）、僅綁定 `127.0.0.1:3006:3006`、資源上限、容器降權、`/health` 健康檢查，以及 `build-extension` profile 的擴充編譯服務。 |
+| `docker-compose.override.example.yml` | 額外掛載範本；複製為不入版控的 `docker-compose.override.yml` 可將本機專案父目錄（如 `../:/workspace/github:rw`）掛入 `/workspace/*` 交由側欄動態管理。 |
 | `extension/` | 合併自 `srbhptl39/MCP-SuperAssistant`（MIT 授權，詳見 [extension/UPSTREAM.md](extension/UPSTREAM.md)）之本機全自動改版原始碼（`MCP SuperAssistant (Local Auto)`）。 |
 | `extension-dist/` | Docker 編譯輸出的未封裝瀏覽器套件產物（不入版控）：`chrome/`（Chrome / Edge 共用）與 `firefox/`（Firefox）。 |
 | `testing_ai_workspace/` | 本機唯一的 `Scratchpad Mount`（讀寫試驗區），映射至容器 `/workspace/docs:rw`，預置 4 份無敏感測試樣本：`sample.md`、`sample.docx`、`sample.xlsx`、`sample.pdf`。 |
@@ -56,6 +58,9 @@ docker compose down
 - **預設連線**：`Streamable HTTP` → `http://localhost:3006/mcp`（免手動設定）
 - **預設全自動（All-Green）**：`Full Auto`、`Auto Inject`（新對話第一句自動注入 Instructions）、`Auto Insert`、`Auto Submit`、`Auto Execute` 預設全開，延遲最佳化為 `0s / 1s / 0s`
 - **預設工具**：所有偵測到的工具預設全開（隨時可在側欄 `Tools` 個別開關）
+- **右側 `Folders` 動態資料夾權限與對話基準（Focus Folder）**：
+  - 透過 `.gitignore` 忽略的 `docker-compose.override.yml`（參考 [docker-compose.override.example.yml](docker-compose.override.example.yml)）將本機工作父目錄掛載至 `/workspace/github` 等路徑後，在右側 **`Folders`** 分頁即可搜尋、展開子目錄並**即時打勾授權／取消授權**（免重啟 Docker；預設對 Gemini 隱藏 `set_config_value` 防止 AI 自行改權限）。
+  - 點任一資料夾的 **「設為基準」**（Focus Folder），開新對話第一句會自動帶入該資料夾的目錄結構概覽與授權路徑，讓整個對話直接以該專案內容為基準展開（授權目錄底下任意深度的檔案皆可遞迴讀寫）；對話中途也可一鍵點「載入此目錄到目前對話」切換基準。
 - **企業環境乾淨化**：停用所有遙測與 Firebase Remote Config 外連
 
 ### 1. 在 Docker 內編譯擴充套件（不在宿主機跑 Node / pnpm）

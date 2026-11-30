@@ -7,6 +7,10 @@
         "MCP_CLIENT_DOCKER": "true",
         "DESKTOP_COMMANDER_DISABLE_TELEMETRY": "1"
       }
+    },
+    "workspace-admin": {
+      "command": "node",
+      "args": ["/app/workspace-admin-mcp.mjs"]
     }
   }
 }
